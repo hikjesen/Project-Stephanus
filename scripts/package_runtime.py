@@ -5,13 +5,27 @@ from pathlib import Path
 import zipfile
 from stephanus.paths import ROOT
 
+RUNTIME_ASSETS = (
+    "data/stephanus.sqlite",
+    "resources.json",
+    "vendor/jinmei-dict/jinmei/mei.json",
+    "vendor/jinmei-dict/jinmei/sei.json",
+    "data/raw/japanese-personal-name-dataset/japanese_names.sqlite",
+    "vendor/verba/verba.py",
+    "vendor/verba/source/DICTLINE.GEN",
+    "vendor/verba/source/INFLECTS.LAT",
+    "vendor/verba/source/UNIQUES.LAT",
+    "vendor/python-romkan/src/romkan",
+    "data/source-notices",
+    "data/references",
+)
+
 def package(output):
     output = Path(output).resolve()
     if output.exists():
         raise FileExistsError(output)
-    policy = json.loads((ROOT / "data-policy.json").read_text(encoding="utf-8"))
-    paths = {ROOT / name for name in ("data/stephanus.sqlite", "resources.json", "targets.json", "data-policy.json")}
-    for relative in [*policy["runtime_assets"], "data/source-notices", "data/references"]:
+    paths = set()
+    for relative in RUNTIME_ASSETS:
         path = ROOT / relative
         if path.is_dir():
             paths.update(p for p in path.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
@@ -22,7 +36,7 @@ def package(output):
 
 This archive contains data/stephanus.sqlite, the native Japanese name backend,
 jinmei JSON, the minimal verba/Whitaker and romkan files, source notices,
-references, resources.json, targets.json and data-policy.json.
+references and resources.json.
 
 Get the matching compact-v1 source code from:
 https://github.com/hikjesen/Project-Stephanus/releases/tag/compact-v1

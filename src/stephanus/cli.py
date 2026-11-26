@@ -18,11 +18,11 @@ def main():
     fetch.add_argument("--only")
     fetch.add_argument("--workers", type=int, default=4)
     fetch.add_argument("--include-pruned", action="store_true", help="Explicitly restore sources removed by the storage policy")
-    importer = commands.add_parser("import", help="Build common indexes; completed sources are skipped")
+    importer = commands.add_parser("import", help="Build a compact index if none is installed")
     importer.add_argument("--source")
+    importer.add_argument("--languages", default="ja,la", help="Comma-separated Kaikki language codes (default: ja,la)")
     sources = commands.add_parser("sources")
     sources.add_argument("--include-resources", action="store_true")
-    commands.add_parser("targets")
     commands.add_parser("serve", help="Run the local stdio MCP server")
     for name in ["names", "words"]:
         command = commands.add_parser(name)
@@ -60,11 +60,6 @@ def main():
     if command == "serve":
         from .server import run
         run()
-        return
-    if command == "targets":
-        from dataclasses import asdict
-        from .targets import load_targets
-        emit([asdict(t) for t in load_targets().values()])
         return
     from .service import Service
     service = Service()

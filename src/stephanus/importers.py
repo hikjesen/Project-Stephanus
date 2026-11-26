@@ -1,16 +1,18 @@
 """Source-specific imports; native datasets are queried by their own adapters."""
 
 import csv
-from datetime import datetime, timezone
+from contextlib import closing
 import gzip
 import json
 from pathlib import Path
 import re
-import sys
+import sqlite3
+from tempfile import TemporaryDirectory
 
 import ijson
 
-from .legacy_database import Writer, connect, initialize
+from .compact import Builder
+from .resources import read_manifest
 from .paths import DATA, VENDOR, DATABASE, ROOT
 
 def json_items(pattern, prefix):
@@ -59,7 +61,7 @@ def medieval(w):
                 canonical = row.get("CNF") or name
                 root = w.add("medieval-names:canonical:" + canonical, canonical, description=row.get("ETYMOLOGY", ""), category="given", extra={"LINK": row.get("LINK"), "ORIGIN": row.get("ORIGIN")})
                 identifier = w.add(f"medieval-names:{filename}:{index}", name, description="; ".join(row.get(k, "") for k in ("MEANING", "ETYMOLOGY", "NOTES") if row.get(k) not in (None, "NA", "")), category="given", extra=row)
-                w.relation(root, identifier, "historical_variant")
+                w.relation(root, identifier, "historical_variant", "medieval-names")
 
 def onomaverse(w):
     directory = DATA / "raw" / "onomaverse"
@@ -72,15 +74,15 @@ def onomaverse(w):
                 base = "onomaverse:" + row["name_id"]
                 name_type = row.get("type") or ("surname" if row["name_id"].endswith("-sn") else "given")
                 name_type = "given" if name_type == "forename" else name_type
-                w.add(base, row["name"], category=name_type, extra={"name_id": row["name_id"]})
+                entry = w.add(base, row["name"], category=name_type)
                 if path.name == "name-equivalence.csv":
                     target = w.add("onomaverse:" + row["related_id"], row["related_name"], category="surname" if row["related_id"].endswith("-sn") else "given", extra={"name_id": row["related_id"]})
-                    w.relation(base, target, row["relation"])
+                    w.relation(entry, target, row["relation"], "onomaverse")
                 elif path.name == "name-transliterations.csv":
                     localized = w.add(f"onomaverse:localized:{index}", row["localized_form"], row["lang_code"], category=name_type, extra=row)
-                    w.relation(base, localized, "transliteration")
+                    w.relation(entry, localized, "transliteration", "onomaverse")
                 else:
-                    w.supplement(base, path.stem, row)
+                    w.supplement(entry, path.stem, row)
 
 def cltk(w):
     with (VENDOR / "latin-proper-names" / "proper_names.txt").open(encoding="utf-8") as f:
@@ -89,77 +91,64 @@ def cltk(w):
             if text:
                 w.add(f"latin-proper-names:{i}", text, "la", category="proper_name", description="PHI5 classical proper-name word list; persons and places.")
 
-def kaikki(w):
-    path = DATA / "raw" / "kaikki" / "raw-wiktextract-data.jsonl.gz"
-    extracted = DATA / "raw" / "kaikki" / "ja-la.jsonl"
-    use_extracted = extracted.exists()
-    if not path.exists() and not use_extracted:
-        raise FileNotFoundError("Kaikki extraction not downloaded")
-    reader = extracted.open(encoding="utf-8") if use_extracted else gzip.open(path, "rt", encoding="utf-8")
-    out = None if use_extracted else extracted.open("w", encoding="utf-8")
-    selected_language = re.compile(r'"lang_code"\s*:\s*"(?:ja|la)"')
-    try:
+def kaikki(w, languages):
+    directory = DATA / "raw" / "kaikki"
+    raw = directory / "raw-wiktextract-data.jsonl.gz"
+    extracted = directory / "ja-la.jsonl"
+    use_raw = raw.is_file() or not languages <= {"ja", "la"}
+    reader = gzip.open(raw, "rt", encoding="utf-8") if use_raw else extracted.open(encoding="utf-8")
+    selected = re.compile(r'"lang_code"\s*:\s*"(?:' + "|".join(map(re.escape, sorted(languages))) + r')"')
+    with reader:
         for i, line in enumerate(reader):
-            if not use_extracted and not selected_language.search(line):
+            if not selected.search(line):
                 continue
             row = json.loads(line)
             language = row.get("lang_code")
-            if language not in ("ja", "la"):
+            if language not in languages:
                 continue
-            if out:
-                out.write(line)
-            word = row.get("word", "")
-            description = "; ".join(g for s in row.get("senses", []) for g in s.get("glosses", []))
-            description += ("; " + row["etymology_text"]) if row.get("etymology_text") else ""
-            readings = [r.get("roman", "") for r in row.get("sounds", []) if r.get("roman")]
+            readings = [r["roman"] for r in row.get("sounds", []) if r.get("roman")]
             kind = "name" if row.get("pos") in ("name", "proper-noun") else "word"
-            w.add(f"kaikki:{i}", word, language, kind, readings, description, row.get("pos", ""), row)
-            if w.count and w.count % 100000 == 0:
-                print(f"kaikki: {w.count} selected entries", file=sys.stderr, flush=True)
-    finally:
-        reader.close()
-        if out:
-            out.close()
+            w.add(f"kaikki:{i}", row.get("word", ""), language, kind, readings, category=row.get("pos", ""), extra=row)
 
-IMPORTERS = {"jmnedict": jmnedict, "jmdict": jmdict, "kanjidic2": kanjidic, "medieval-names": medieval, "onomaverse": onomaverse, "latin-proper-names": cltk, "kaikki": kaikki}
+IMPORTERS = {"jmnedict": jmnedict, "jmdict": jmdict, "kanjidic2": kanjidic, "medieval-names": medieval,
+             "onomaverse": onomaverse, "latin-proper-names": cltk, "kaikki": kaikki, "verba": Builder.verba}
 
-def import_legacy(source=None):
-    summary = []
-    with connect(write=True) as c:
-        initialize(c)
-        completed = {r[0] for r in c.execute("SELECT source FROM imports")}
-        for name, importer in IMPORTERS.items():
-            if source and name != source:
-                continue
-            if name in completed:
-                continue
-            w = Writer(c, name)
-            try:
-                importer(w)
-                c.execute("INSERT INTO imports VALUES (?,?,?)", (name, w.count, datetime.now(timezone.utc).isoformat()))
-                c.commit()
-                result = {"source": name, "status": "imported", "entries": w.count}
-            except (FileNotFoundError, OSError, ValueError) as exc:
-                c.commit()
-                result = {"source": name, "status": "unavailable", "entries": w.count, "error": str(exc)}
-            summary.append(result)
-            report_path = DATA / "import-summary.json"
-            previous = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else []
-            previous = [r for r in previous if r["source"] != name] + [result]
-            report_path.write_text(json.dumps(previous, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            print(json.dumps(result, ensure_ascii=False), file=sys.stderr, flush=True)
-    return summary
-
-def import_data(source=None):
-    """Reuse an installed compact database, or build it from explicitly restored inputs."""
+def import_data(source=None, languages="ja,la"):
+    """Reuse an installed database or publish a completed build from local inputs."""
+    if source is not None and source not in IMPORTERS:
+        raise ValueError(f"Unknown import source: {source}")
+    selected = {code.strip().lower() for code in languages.split(",") if code.strip()}
+    if not selected:
+        raise ValueError("Select at least one Kaikki language")
     if DATABASE.exists():
-        import sqlite3
-        with sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True) as c:
+        with closing(sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True)) as c:
             return [{"source": row[0], "entries": row[1], "status": "indexed"}
                     for row in c.execute("SELECT source,entries FROM imports") if source is None or row[0] == source]
-    summary = import_legacy(source)
-    from .compact import build
-    result = build(DATA / "build-input.sqlite", DATABASE, ROOT)
-    for suffix in ("", "-wal", "-shm"):
-        (DATA / ("build-input.sqlite" + suffix)).unlink(missing_ok=True)
-    return {"imports": summary, "compact": result}
+    summary = []
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=DATABASE.parent) as directory:
+        candidate = Path(directory) / DATABASE.name
+        with closing(sqlite3.connect(candidate)) as c:
+            builder = Builder(c, read_manifest())
+            for name, importer in IMPORTERS.items():
+                if source and source != name:
+                    continue
+                try:
+                    if name == "kaikki":
+                        importer(builder, selected)
+                    elif name == "verba":
+                        importer(builder, ROOT)
+                    else:
+                        importer(builder)
+                except FileNotFoundError as exc:
+                    if builder.counts[name]:
+                        raise
+                    summary.append({"source": name, "status": "unavailable", "entries": 0, "error": str(exc)})
+                else:
+                    summary.append({"source": name, "status": "imported", "entries": builder.counts[name]})
+            if not builder.counts:
+                return {"imports": summary}
+            builder.finish()
+        candidate.replace(DATABASE)
+    return {"imports": summary, "compact": {"database_bytes": DATABASE.stat().st_size,
+            "sources": dict(builder.counts), "languages": list(builder.languages)}}

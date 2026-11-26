@@ -1,8 +1,10 @@
 """Compact knowledge index with integer references and source-local public IDs."""
+from contextlib import closing
 import json
 import sqlite3
 import unicodedata
 import zlib
+from collections import defaultdict
 from functools import lru_cache
 import re
 from .paths import DATABASE
@@ -18,21 +20,25 @@ JSON_DICTIONARY = (b'{"senses":[{"id":0,"glosses":[],"tags":[],"pos":[],"written
 def description_text(value):
     return zlib.decompress(value).decode("utf-8") if isinstance(value, bytes) else value
 
-def pack_description(value):
-    raw = value.encode("utf-8")
-    packed = zlib.compress(raw)
-    return packed if len(packed) < len(raw) else value
+KANA_FOLD = str.maketrans({**{c: c - 0x60 for c in range(0x30A1, 0x30F7)}, ord("æ"): "ae", ord("œ"): "oe"})
+
+def kana_key(text):
+    return unicodedata.normalize("NFKC", str(text)).casefold().strip().translate(KANA_FOLD)
 
 def key(text):
-    text = unicodedata.normalize("NFKC", str(text)).casefold().strip()
-    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in text)
+    s = str(text)
+    if s.isascii():
+        return s.lower().strip()
+    s = kana_key(s)
+    if s.isascii():
+        return s
+    return unicodedata.normalize("NFC", "".join(
+        c for c in unicodedata.normalize("NFD", s)
+        if unicodedata.category(c) != "Mn" or ord(c) in (0x3099, 0x309A)
+    ))
 
-def connect(write=False):
-    if write:
-        DATABASE.parent.mkdir(parents=True, exist_ok=True)
-        c = sqlite3.connect(DATABASE)
-    else:
-        c = sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True)
+def connect():
+    c = sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     c.create_function("stephanus_description", 1, description_text, deterministic=True)
     register_blocks(c)
@@ -101,12 +107,14 @@ def decode(blob):
         return json.loads(decoder.decompress(blob[1:]) + decoder.flush())
     return json.loads(zlib.decompress(blob[1:]) if blob[:1] == b"z" else blob[1:])
 
-SELECT = """SELECT e.id,e.source,e.variant,e.legacy_key,e.form,e.kind,e.record,
+ENTRY_COLUMNS = """e.id,e.source,e.variant,e.legacy_key,e.kind,e.record,
  e.language AS language_id,s.name AS source_name,s.version AS source_version,l.code AS language,
- t.text,coalesce(t.search_key,t.text) AS search_key,coalesce(stephanus_description(r.description),'') AS description,r.data,r.record_key,
- cat.value AS category FROM entries e JOIN sources s ON s.id=e.source
- JOIN languages l ON l.id=e.language JOIN strings t ON t.id=e.form
- LEFT JOIN records r ON r.id=e.record LEFT JOIN labels cat ON cat.id=e.category"""
+ t.text,coalesce(t.search_key,t.text) AS search_key,cat.value AS category"""
+ENTRY_JOINS = """JOIN sources s ON s.id=e.source JOIN languages l ON l.id=e.language
+ JOIN strings t ON t.id=e.form LEFT JOIN labels cat ON cat.id=e.category"""
+DESCRIPTION = "coalesce(stephanus_description(r.description),'') AS description"
+SELECT = f"""SELECT {ENTRY_COLUMNS},{DESCRIPTION},r.data,r.record_key
+ FROM entries e {ENTRY_JOINS} LEFT JOIN records r ON r.id=e.record"""
 
 def entry_row(c, identifier):
     try:
@@ -115,15 +123,32 @@ def entry_row(c, identifier):
         return None
     return c.execute(SELECT + " WHERE s.name=? AND e.variant=? AND e.legacy_key=?", (source, variant, value)).fetchone()
 
-def unpack(c, row, detail=False):
+def readings_for(c, rows):
+    ids = list(dict.fromkeys(row["id"] for row in rows))
+    readings = defaultdict(list)
+    if ids:
+        placeholders = ",".join("?" for _ in ids)
+        for entry, reading in c.execute(f"""SELECT r.entry,t.text FROM readings r JOIN strings t ON t.id=r.reading
+                WHERE r.entry IN ({placeholders}) ORDER BY r.entry,r.ordinal""", ids):
+            readings[entry].append(reading)
+    return readings
+
+@lru_cache(maxsize=2)
+def label_values(path, modified_ns):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as c:
+        return dict(c.execute("SELECT id,value FROM labels"))
+
+def unpack(c, row, readings=None, detail=False):
     source = row["source_name"]
-    readings = [r[0] for r in c.execute("SELECT t.text FROM readings r JOIN strings t ON t.id=r.reading WHERE r.entry=? ORDER BY r.ordinal", (row["id"],))]
+    if readings is None:
+        readings = readings_for(c, [row])[row["id"]]
     result = {"id": public_id(source, row["variant"], row["legacy_key"]), "source": source,
               "kind": KINDS[row["kind"]], "language": row["language"], "text": row["text"],
               "category": row["category"] or "", "readings": readings,
               "description": row["description"] if detail else row["description"][:240], "extra": {}}
     if "priority" in row.keys():
-        result["extra"]["match"] = MATCHES[row["priority"]]
+        result["extra"]["match"] = ("meaning" if row["priority"] == 2 and source == "verba" and row["variant"] == 2
+                                    else MATCHES[row["priority"]])
         result["_sort"] = (row["priority"], row["search_key"], source, row["variant"], str(row["legacy_key"]))
     if not detail:
         if source == "kaikki" and not row["record"]:
@@ -132,7 +157,7 @@ def unpack(c, row, detail=False):
     knowledge = {"senses": [], "etymology": None, "forms": [], "related_words": [], "attestations": []}
     knowledge.update(decode(row["data"]))
     if knowledge["forms"]:
-        labels = {r[0]: r[1] for r in c.execute("SELECT id,value FROM labels")}
+        labels = label_values(DATABASE, DATABASE.stat().st_mtime_ns)
         knowledge["forms"] = [{"text": f[0], "tags": labels.get(f[1], "").split("|") if f[1] else []} for f in knowledge["forms"]]
     aliases = [{"text": r[0], "language": row["language"], "tags": r[1].split("|") if r[1] else [], "relation": {1: "form_of", 2: "alt_of"}[r[2]]}
                for r in c.execute("SELECT t.text,coalesce(g.value,''),a.relation FROM aliases a JOIN strings t ON t.id=a.target LEFT JOIN labels g ON g.id=a.tags WHERE a.entry=?", (row["id"],))]
@@ -160,20 +185,27 @@ def search(query, kinds, language=None, source=None, category=None, mode="auto",
     if not normalized:
         return []
     clauses, params = [], []
+    form = "FROM strings t CROSS JOIN entries e ON e.form=t.id WHERE "
+    index_key = "coalesce(t.search_key,t.text)"
+    smith_hall = "(e.source=(SELECT id FROM sources WHERE name='verba') AND e.variant=2)"
     if mode in ("auto", "text"):
-        clauses += ["SELECT e.id,0 AS priority FROM strings t JOIN entries e ON e.form=t.id WHERE coalesce(t.search_key,t.text)=?",
-                    "SELECT e.id,2 AS priority FROM strings t JOIN entries e ON e.form=t.id WHERE coalesce(t.search_key,t.text)>=? AND coalesce(t.search_key,t.text)<?"]
+        exclude = f"COALESCE({smith_hall},0)=0"
+        clauses += [f"SELECT e.id,0 AS priority {form}{index_key}=? AND {exclude}",
+                    f"SELECT e.id,2 AS priority {form}{index_key}>=? AND {index_key}<? AND {exclude}"]
         params += [normalized, normalized, normalized + "\U0010ffff"]
     if mode in ("auto", "reading"):
-        clauses.append("SELECT r.entry AS id,1 AS priority FROM strings t JOIN readings r ON r.reading=t.id WHERE coalesce(t.search_key,t.text)=?")
+        clauses.append(f"SELECT r.entry AS id,1 AS priority FROM strings t CROSS JOIN readings r ON r.reading=t.id WHERE {index_key}=?")
+        params.append(normalized)
+    if mode in ("auto", "meaning") and "word" in kinds and source in (None, "verba"):
+        clauses.append(f"SELECT e.id,2 AS priority {form}{index_key}=? AND {smith_hall}")
         params.append(normalized)
     if mode in ("auto", "meaning"):
-        terms = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", query), flags=re.UNICODE)
-        if not terms:
+        terms = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", query))
+        if terms:
+            clauses.append("SELECT e.id,3 AS priority FROM record_fts f CROSS JOIN entries e ON e.record=f.rowid WHERE record_fts MATCH ? AND e.record>0")
+            params.append(" AND ".join('"' + t + '"' for t in terms))
+        elif mode == "meaning" and not clauses:
             return []
-        # Indexed records have positive IDs; spell this out to use the partial index.
-        clauses.append("SELECT e.id,3 AS priority FROM record_fts f JOIN entries e ON e.record=f.rowid WHERE record_fts MATCH ? AND e.record>0")
-        params.append(" AND ".join('"' + t + '"' for t in terms))
     if not clauses:
         raise ValueError("mode must be auto, text, reading, or meaning")
     kind_ids = [i for i, name in KINDS.items() if name in kinds]
@@ -186,10 +218,17 @@ def search(query, kinds, language=None, source=None, category=None, mode="auto",
     if category:
         predicates.append("instr(','||cat.value||',',','||?||',')>0")
         params.append(category)
-    sql = "WITH matches AS (" + " UNION ALL ".join(clauses) + "), best AS (SELECT id,min(priority) AS priority FROM matches GROUP BY id) "
-    listing = SELECT.replace("r.data,r.record_key", "NULL AS data,NULL AS record_key")
-    sql += listing.replace("SELECT e.id", "SELECT best.priority,e.id", 1) + " JOIN best ON best.id=e.id WHERE " + " AND ".join(predicates)
-    sql += " ORDER BY best.priority,coalesce(t.search_key,t.text),s.name,e.variant,cast(e.legacy_key AS TEXT) LIMIT ?"
-    params.append(amount)
-    with connect() as c:
-        return [unpack(c, r) for r in c.execute(sql, params)]
+    sql = f"""WITH matches AS ({' UNION ALL '.join(clauses)}),
+      best AS MATERIALIZED (SELECT id,min(priority) AS priority FROM matches GROUP BY id),
+      top_hits AS MATERIALIZED (
+        SELECT best.priority,{ENTRY_COLUMNS}
+        FROM best CROSS JOIN entries e ON e.id=best.id {ENTRY_JOINS}
+        WHERE {' AND '.join(predicates)}
+        ORDER BY priority,search_key,source_name,e.variant,cast(e.legacy_key AS TEXT) LIMIT ?
+      )
+      SELECT top_hits.*,{DESCRIPTION} FROM top_hits LEFT JOIN records r ON r.id=top_hits.record
+      ORDER BY priority,search_key,source_name,variant,cast(legacy_key AS TEXT)"""
+    with closing(connect()) as c:
+        rows = c.execute(sql, [*params, amount]).fetchall()
+        readings = readings_for(c, rows)
+        return [unpack(c, row, readings[row["id"]]) for row in rows]

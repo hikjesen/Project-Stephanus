@@ -1,13 +1,14 @@
 """Query upstream Japanese formats directly and reuse upstream programs."""
 
+from collections import defaultdict
+from contextlib import closing
 from functools import lru_cache
+from importlib.util import module_from_spec, spec_from_file_location
 import json
-import os
 import sqlite3
-import subprocess
 import sys
 
-from .database import key
+from .database import kana_key, key
 from .paths import DATA, VENDOR
 
 JINMEI = "jinmei-dict"
@@ -26,21 +27,29 @@ def ordered(items, query, amount):
     return sorted(items, key=lambda item: item['_sort'])[:amount]
 
 @lru_cache(maxsize=2)
-def jinmei_map(group):
+def jinmei_indexes(group):
+    by_reading, by_text = defaultdict(list), defaultdict(list)
     with (VENDOR / JINMEI / "jinmei" / (group + ".json")).open(encoding="utf-8") as f:
-        return json.load(f)
+        for reading, forms in json.load(f).items():
+            entries = [(reading, i, text) for i, text in enumerate(forms)]
+            by_reading[kana_key(reading)].extend(entries)
+            for entry in entries:
+                by_text[kana_key(entry[2])].append(entry)
+    return by_reading, by_text
 
 def search_jinmei(query, amount, category=None, mode="auto"):
     result, normalized = [], key(query)
-    for group in ("mei", "sei"):
-        kind = "given" if group == "mei" else "surname"
+    for group, kind in (("mei", "given"), ("sei", "surname")):
         if category and category not in (kind, "name"):
             continue
-        for reading, forms in jinmei_map(group).items():
-            reading_match = mode in ("auto", "reading") and key(reading) == normalized
-            for index, text in enumerate(forms):
-                if reading_match or (mode in ("auto", "text") and key(text) == normalized):
-                    result.append(native_entry(f"{JINMEI}:{group}:{reading}:{index}", JINMEI, text, [reading], kind, {}))
+        by_reading, by_text = jinmei_indexes(group)
+        matches = []
+        if mode in ("auto", "reading"):
+            matches.extend(by_reading.get(normalized, ()))
+        if mode in ("auto", "text"):
+            matches.extend(by_text.get(normalized, ()))
+        for reading, index, text in dict.fromkeys(matches):
+            result.append(native_entry(f"{JINMEI}:{group}:{reading}:{index}", JINMEI, text, [reading], kind, {}))
     return ordered(result, query, amount)
 
 def personal_db():
@@ -49,7 +58,7 @@ def personal_db():
 def search_personal(query, amount, category=None, mode="auto"):
     result = []
     normalized = key(query)
-    with personal_db() as c:
+    with closing(personal_db()) as c:
         if category != "surname":
             condition, parameters = [], []
             if mode in ("auto", "text"):
@@ -76,10 +85,14 @@ def search_personal(query, amount, category=None, mode="auto"):
 def get_native(identifier):
     if identifier.startswith(JINMEI + ":"):
         _, group, reading, position = identifier.split(":", 3)
-        return native_entry(identifier, JINMEI, jinmei_map(group)[reading][int(position)], [reading], "given" if group == "mei" else "surname", {})
+        by_reading, _ = jinmei_indexes(group)
+        for form_reading, index, text in by_reading.get(key(reading), ()):
+            if form_reading == reading and str(index) == position:
+                return native_entry(identifier, JINMEI, text, [reading], "given" if group == "mei" else "surname", {})
+        return None
     if identifier.startswith(PERSONAL + ":"):
         parts = identifier.split(":")
-        with personal_db() as c:
+        with closing(personal_db()) as c:
             if parts[1] == "first":
                 row = c.execute("SELECT k.kanji,f.reading,f.romaji,f.gender,f.popular FROM first_names f JOIN first_name_kanji k ON k.first_name_id=f.id WHERE f.id=? AND k.position=?", (int(parts[2]), int(parts[3]))).fetchone()
                 return native_entry(identifier, PERSONAL, row[0], [row[1]], "given", {"romaji": row[2], "gender": row[3], "popular": row[4]}) if row else None
@@ -87,16 +100,32 @@ def get_native(identifier):
             return native_entry(identifier, PERSONAL, row[0], [row[1]], "surname", {"romaji": row[2], "population_estimate": row[3]}) if row else None
     return None
 
-def verba(query, mode="lat", limit=20):
-    executable = VENDOR / "verba" / "verba.py"
-    if not executable.exists():
+@lru_cache(maxsize=1)
+def verba_engine():
+    spec = spec_from_file_location("_stephanus_verba", VENDOR / "verba" / "verba.py")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.COLOR = False
+    return module
+
+def verba(text, limit=20):
+    try:
+        module = verba_engine()
+        analyses = module.analyze(text, *module._engine())[:limit]
+    except FileNotFoundError:
         return {"status": "unavailable", "source": "verba", "description": "Download the verba source first: stephanus fetch --group sources"}
-    command = [sys.executable, str(executable), mode, query, "-n", str(limit)]
-    environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"}
-    process = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=environment)
-    return {"id": "verba:" + mode + ":" + query, "source": "verba", "kind": "analysis" if mode == "parse" else "word",
-            "text": query, "language": "la", "readings": [], "description": process.stdout.strip(),
-            "extra": {"mode": mode}, "status": "available" if process.returncode == 0 else "error", **({"error": process.stderr.strip()} if process.returncode else {})}
+    lines = [text] if analyses else [f"{text}: no analysis found."]
+    for analysis in analyses:
+        head = f"{analysis['head']}  {analysis['info']}"
+        if analysis["enc"]:
+            head += f" ({analysis['enc']})"
+        lines.append("  " + head.rstrip())
+        lines.extend("    " + morph for morph in analysis["morphs"])
+        if analysis["meaning"]:
+            lines.append("    = " + analysis["meaning"])
+    return {"id": "verba:parse:" + text, "source": "verba", "kind": "analysis", "text": text,
+            "language": "la", "readings": [], "description": "\n".join(lines),
+            "extra": {"mode": "parse", "analyses": analyses}, "status": "available"}
 
 def transliterate(text, scheme="hepburn"):
     # The upstream package's setup.py imports removed `imp`; its actual module works on Python 3.12.
