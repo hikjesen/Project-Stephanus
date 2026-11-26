@@ -2,7 +2,7 @@
 
 面向创作者的本地跨语言人名与词典工具。当前已完成第一阶段（日语姓名 → 拉丁语及罗曼语族别名创作，正式入口见 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)），后续计划逐步拓展至希腊、日耳曼、凯尔特与世界语，并打通反向日语转译与全语种互译。
 
-项目约定与协作原则见 [agent.md](agent.md)。
+项目约定与协作原则见 [agent.md](agent.md)，当前交接基线与后续演进规划见 [ROADMAP.md](ROADMAP.md)。
 
 ## 快速上手
 
