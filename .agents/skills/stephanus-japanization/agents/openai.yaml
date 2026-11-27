@@ -1,0 +1,6 @@
+interface:
+  display_name: "Stephanus 外语名转日语名"
+  short_description: "将外语姓名转译为有辨识度的多路线日语汉字姓名（附假名与 Hepburn 罗马音）"
+  default_prompt: "使用 $stephanus-japanization 为这个外语姓名创作日语姓名：先提供至少三个互不重复的意象方向供我选择，再给出覆盖自然语义、近音归化与古风宛字的多路线完整姓名及罗马音。"
+policy:
+  allow_implicit_invocation: true

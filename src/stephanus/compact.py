@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import json
 import re
-from .database import encode, key, register_blocks, split_id
+from .database import decode, encode, key, register_blocks, split_id
 
 SCHEMA = """
 PRAGMA page_size=4096;
@@ -38,21 +38,53 @@ def clean(value):
     return re.sub(r"[\x00-\x1f]", "", str(value or "")).strip()
 
 class Builder:
-    def __init__(self, c, manifest):
+    def __init__(self, c, manifest, incremental=False):
         self.c = c
         register_blocks(c)
-        c.executescript(SCHEMA)
+        self.incremental = incremental
+        if not incremental:
+            c.executescript(SCHEMA)
         self.manifest = manifest
-        self.strings, self.labels, self.languages, self.sources = {}, {}, {}, {}
+        if incremental:
+            self.strings = {}
+            updates = []
+            for identifier, text, stored in c.execute("SELECT id,text,search_key FROM strings"):
+                self.strings[text] = identifier
+                normalized = key(text)
+                expected = normalized if normalized != text else None
+                if stored != expected:
+                    updates.append((expected, identifier))
+            if updates:
+                c.executemany("UPDATE strings SET search_key=? WHERE id=?", updates)
+            self.labels = dict(c.execute("SELECT value,id FROM labels"))
+            self.languages = dict(c.execute("SELECT code,id FROM languages"))
+            self.sources = dict(c.execute("SELECT name,id FROM sources"))
+            self.next_ids = {
+                "strings": max(self.strings.values(), default=0) + 1,
+                "labels": max(self.labels.values(), default=0) + 1,
+                "languages": max(self.languages.values(), default=0) + 1,
+                "sources": max(self.sources.values(), default=0) + 1,
+            }
+            self.next_record = c.execute("SELECT coalesce(max(id),0) FROM record_ids").fetchone()[0]
+            tail_size = self.next_record % 256
+            if tail_size:
+                block = (self.next_record - 1) // 256
+                self.records = decode(c.execute("SELECT data FROM knowledge_blocks WHERE id=?", (block,)).fetchone()[0])
+            else:
+                self.records = []
+        else:
+            self.strings, self.labels, self.languages, self.sources = {}, {}, {}, {}
+            self.next_ids = {"strings": 1, "labels": 1, "languages": 1, "sources": 1}
+            self.next_record = 0
+            self.records = []
         self.record_ids, self.linked_entries = {}, {}
         self.counts = Counter()
         self.supplement_ordinals = Counter()
-        self.records = []
-        self.next_record = 0
 
     def intern(self, table, cache, value):
         if value not in cache:
-            identifier = len(cache) + 1
+            identifier = self.next_ids[table]
+            self.next_ids[table] = identifier + 1
             if table == "strings":
                 normalized = key(value)
                 self.c.execute("INSERT INTO strings VALUES (?,?,?)", (identifier, value, normalized if normalized != value else None))
@@ -69,7 +101,8 @@ class Builder:
 
     def source(self, name):
         if name not in self.sources:
-            source_id = len(self.sources) + 1
+            source_id = self.next_ids["sources"]
+            self.next_ids["sources"] = source_id + 1
             prefix = "jmdict-simplified" if name in ("jmdict", "jmnedict", "kanjidic2") else name
             versions = list(dict.fromkeys(r.get("version") or r.get("revision") or r.get("acquired_at", "") for r in self.manifest if prefix in r.get("local_path", "").replace("\\", "/")))
             self.c.execute("INSERT INTO sources VALUES (?,?,?)", (source_id, name, "; ".join(v for v in versions if v) or "2026-11-10 local snapshot"))
@@ -198,11 +231,22 @@ class Builder:
             self.flush_records()
         return self.next_record
 
-    def flush_records(self):
+    def flush_records(self, clear=True):
         if self.records:
             block = (self.next_record - 1) // 256
-            self.c.execute("INSERT INTO knowledge_blocks VALUES (?,?)", (block, encode(self.records)))
-            self.records.clear()
+            statement = "INSERT OR REPLACE" if self.incremental else "INSERT"
+            self.c.execute(f"{statement} INTO knowledge_blocks VALUES (?,?)", (block, encode(self.records)))
+            if clear or len(self.records) == 256:
+                self.records.clear()
+
+    def checkpoint(self):
+        self.flush_records(clear=False)
+        now = datetime.now(timezone.utc).isoformat()
+        self.c.executemany("""INSERT INTO imports VALUES (?,?,?)
+            ON CONFLICT(source) DO UPDATE SET entries=imports.entries+excluded.entries,imported_at=excluded.imported_at""",
+            ((source, count, now) for source, count in self.counts.items()))
+        self.counts.clear()
+        self.c.commit()
 
     def relation(self, left, right, relation, source):
         if left != right:
@@ -258,6 +302,13 @@ class Builder:
     def finish(self):
         self.flush_records()
         now = datetime.now(timezone.utc).isoformat()
+        if self.incremental:
+            self.c.executemany("""INSERT INTO imports VALUES (?,?,?)
+                ON CONFLICT(source) DO UPDATE SET entries=imports.entries+excluded.entries,imported_at=excluded.imported_at""",
+                ((source, count, now) for source, count in self.counts.items()))
+            self.c.execute("INSERT INTO record_fts(record_fts) VALUES ('optimize')")
+            self.c.commit()
+            return
         self.c.executemany("INSERT INTO imports VALUES (?,?,?)", ((s, n, now) for s, n in self.counts.items()))
         self.c.executescript("""
         CREATE INDEX strings_key ON strings(coalesce(search_key,text));

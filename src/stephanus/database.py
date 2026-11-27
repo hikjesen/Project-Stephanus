@@ -20,7 +20,10 @@ JSON_DICTIONARY = (b'{"senses":[{"id":0,"glosses":[],"tags":[],"pos":[],"written
 def description_text(value):
     return zlib.decompress(value).decode("utf-8") if isinstance(value, bytes) else value
 
-KANA_FOLD = str.maketrans({**{c: c - 0x60 for c in range(0x30A1, 0x30F7)}, ord("æ"): "ae", ord("œ"): "oe"})
+KANA_FOLD = str.maketrans({
+    **{c: c - 0x60 for c in range(0x30A1, 0x30F7)},
+    ord("æ"): "ae", ord("œ"): "oe", ord("ø"): "o", ord("þ"): "th", ord("ð"): "d", ord("ł"): "l",
+})
 
 def kana_key(text):
     return unicodedata.normalize("NFKC", str(text)).casefold().strip().translate(KANA_FOLD)
@@ -45,7 +48,7 @@ def connect():
     return c
 
 def register_blocks(c):
-    @lru_cache(maxsize=32)
+    @lru_cache(maxsize=512)
     def block(identifier):
         return decode(c.execute("SELECT data FROM knowledge_blocks WHERE id=?", (identifier,)).fetchone()[0])
     def record(identifier, field):
@@ -180,55 +183,117 @@ def unpack(c, row, readings=None, detail=False):
         "retention": "purpose-specific knowledge; source full text removed"}}
     return result
 
+SOURCE_RANK = {"jmdict": 0, "verba": 0, "medieval-names": 0, "kanjidic2": 1, "kaikki": 2}
+PAREN_RE = re.compile(r"\s*\([^)]*\)")
+
+def _meaning_rank(row, normalized_query, word_pattern):
+    description = row["description"] or ""
+    glosses = [key(PAREN_RE.sub("", part)) for part in description.split(";") if part.strip()]
+    glosses = [g for g in glosses if g]
+    source = row["source_name"]
+    matched_len = len(description)
+    if glosses and glosses[0] == normalized_query:
+        gloss_rank, matched_len = 0, len(glosses[0])
+    elif normalized_query in glosses:
+        gloss_rank = 0 if source == "kanjidic2" and normalized_query in glosses[:2] else 1
+        matched_len = len(normalized_query)
+    else:
+        starts = [g for g in glosses if g.startswith(normalized_query) and (len(g) == len(normalized_query) or not g[len(normalized_query)].isalnum())]
+        if starts:
+            gloss_rank = 2 if glosses and glosses[0] == starts[0] else 3
+            matched_len = len(starts[0])
+        elif word_pattern and word_pattern.search(key(description)):
+            gloss_rank = 4
+        else:
+            gloss_rank = 5
+
+    text = row["text"]
+    if source == "kanjidic2":
+        script_rank = 0 if all(0x4E00 <= ord(ch) <= 0x9FFF for ch in text) else 1
+    elif row["language"] == "ja":
+        script_rank = 1 if text.isascii() or key(text).isascii() else 0
+    else:
+        script_rank = 0
+    return (gloss_rank, script_rank, SOURCE_RANK.get(source, 3), len(text), matched_len,
+            row["search_key"], source, row["variant"], str(row["legacy_key"]))
+
 def search(query, kinds, language=None, source=None, category=None, mode="auto", amount=21):
     normalized = key(query)
     if not normalized:
         return []
-    clauses, params = [], []
+    ordinary, ordinary_params, meaning_clause, meaning_params = [], [], None, []
     form = "FROM strings t CROSS JOIN entries e ON e.form=t.id WHERE "
     index_key = "coalesce(t.search_key,t.text)"
     smith_hall = "(e.source=(SELECT id FROM sources WHERE name='verba') AND e.variant=2)"
     if mode in ("auto", "text"):
         exclude = f"COALESCE({smith_hall},0)=0"
-        clauses += [f"SELECT e.id,0 AS priority {form}{index_key}=? AND {exclude}",
-                    f"SELECT e.id,2 AS priority {form}{index_key}>=? AND {index_key}<? AND {exclude}"]
-        params += [normalized, normalized, normalized + "\U0010ffff"]
+        ordinary += [f"SELECT e.id,0 AS priority {form}{index_key}=? AND {exclude}",
+                     f"SELECT e.id,2 AS priority {form}{index_key}>=? AND {index_key}<? AND {exclude}"]
+        ordinary_params += [normalized, normalized, normalized + "\U0010ffff"]
     if mode in ("auto", "reading"):
-        clauses.append(f"SELECT r.entry AS id,1 AS priority FROM strings t CROSS JOIN readings r ON r.reading=t.id WHERE {index_key}=?")
-        params.append(normalized)
+        ordinary.append(f"SELECT r.entry AS id,1 AS priority FROM strings t CROSS JOIN readings r ON r.reading=t.id WHERE {index_key}=?")
+        ordinary_params.append(normalized)
     if mode in ("auto", "meaning") and "word" in kinds and source in (None, "verba"):
-        clauses.append(f"SELECT e.id,2 AS priority {form}{index_key}=? AND {smith_hall}")
-        params.append(normalized)
+        ordinary.append(f"SELECT e.id,2 AS priority {form}{index_key}=? AND {smith_hall}")
+        ordinary_params.append(normalized)
     if mode in ("auto", "meaning"):
         terms = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", query))
         if terms:
-            clauses.append("SELECT e.id,3 AS priority FROM record_fts f CROSS JOIN entries e ON e.record=f.rowid WHERE record_fts MATCH ? AND e.record>0")
-            params.append(" AND ".join('"' + t + '"' for t in terms))
-        elif mode == "meaning" and not clauses:
-            return []
-    if not clauses:
-        raise ValueError("mode must be auto, text, reading, or meaning")
-    kind_ids = [i for i, name in KINDS.items() if name in kinds]
+            meaning_clause = "SELECT e.id,3 AS priority FROM record_fts f CROSS JOIN entries e ON e.record=f.rowid WHERE record_fts MATCH ? AND e.record>0"
+            meaning_params = [" AND ".join('"' + term + '"' for term in terms)]
+    if not ordinary and meaning_clause is None:
+        if mode not in ("auto", "text", "reading", "meaning"):
+            raise ValueError("mode must be auto, text, reading, or meaning")
+        return []
+
+    kind_ids = [identifier for identifier, name in KINDS.items() if name in kinds]
     predicates = ["e.kind IN (" + ",".join("?" for _ in kind_ids) + ")"]
-    params += kind_ids
-    for column, value in [("l.code", language), ("s.name", source)]:
+    filter_params = list(kind_ids)
+    for column, value in (("l.code", language), ("s.name", source)):
         if value:
             predicates.append(column + "=?")
-            params.append(value)
+            filter_params.append(value)
     if category:
         predicates.append("instr(','||cat.value||',',','||?||',')>0")
-        params.append(category)
-    sql = f"""WITH matches AS ({' UNION ALL '.join(clauses)}),
-      best AS MATERIALIZED (SELECT id,min(priority) AS priority FROM matches GROUP BY id),
-      top_hits AS MATERIALIZED (
-        SELECT best.priority,{ENTRY_COLUMNS}
-        FROM best CROSS JOIN entries e ON e.id=best.id {ENTRY_JOINS}
-        WHERE {' AND '.join(predicates)}
-        ORDER BY priority,search_key,source_name,e.variant,cast(e.legacy_key AS TEXT) LIMIT ?
-      )
-      SELECT top_hits.*,{DESCRIPTION} FROM top_hits LEFT JOIN records r ON r.id=top_hits.record
-      ORDER BY priority,search_key,source_name,variant,cast(legacy_key AS TEXT)"""
+        filter_params.append(category)
+    filters = " AND ".join(predicates)
+    results = []
     with closing(connect()) as c:
-        rows = c.execute(sql, [*params, amount]).fetchall()
-        readings = readings_for(c, rows)
-        return [unpack(c, row, readings[row["id"]]) for row in rows]
+        if ordinary:
+            sql = f"""WITH matches AS ({' UNION ALL '.join(ordinary)}),
+              best AS MATERIALIZED (SELECT id,min(priority) AS priority FROM matches GROUP BY id),
+              top_hits AS MATERIALIZED (
+                SELECT best.priority,{ENTRY_COLUMNS}
+                FROM best CROSS JOIN entries e ON e.id=best.id {ENTRY_JOINS}
+                WHERE {filters}
+                ORDER BY priority,search_key,source_name,e.variant,cast(e.legacy_key AS TEXT) LIMIT ?
+              )
+              SELECT top_hits.*,{DESCRIPTION} FROM top_hits LEFT JOIN records r ON r.id=top_hits.record
+              ORDER BY priority,search_key,source_name,variant,cast(legacy_key AS TEXT)"""
+            rows = c.execute(sql, [*ordinary_params, *filter_params, amount]).fetchall()
+            readings = readings_for(c, rows)
+            results.extend(unpack(c, row, readings[row["id"]]) for row in rows)
+        if meaning_clause and len(results) < amount:
+            cap = -1 if (language or source) else 5000
+            sql = f"""WITH matches AS ({meaning_clause}),
+              best AS MATERIALIZED (SELECT id,min(priority) AS priority FROM matches GROUP BY id),
+              filtered AS MATERIALIZED (
+                SELECT best.priority,{ENTRY_COLUMNS}
+                FROM best CROSS JOIN entries e ON e.id=best.id {ENTRY_JOINS}
+                WHERE {filters} ORDER BY e.record LIMIT ?
+              )
+              SELECT filtered.*,{DESCRIPTION} FROM filtered LEFT JOIN records r ON r.id=filtered.record"""
+            rows = c.execute(sql, [*meaning_params, *filter_params, cap]).fetchall()
+            ordinary_ids = {item["id"] for item in results}
+            word_pattern = re.compile(r"(?<!\w)" + re.escape(normalized) + r"(?!\w)")
+            scored = []
+            for row in rows:
+                pid = public_id(row["source_name"], row["variant"], row["legacy_key"])
+                if pid not in ordinary_ids:
+                    scored.append((_meaning_rank(row, normalized, word_pattern), row))
+            scored.sort(key=lambda pair: pair[0])
+            top_rows = [row for _, row in scored[:amount - len(results)]]
+            readings = readings_for(c, top_rows)
+            for row in top_rows:
+                results.append(unpack(c, row, readings[row["id"]]))
+    return results[:amount]

@@ -1,6 +1,6 @@
 interface:
-  display_name: "Stephanus 名称转译"
-  short_description: "将日语姓名转译为生僻、有辨识度的拉丁语或罗曼语族完整姓名"
-  default_prompt: "使用 $stephanus-latinization 为这个日语姓名创作别名：先提供至少三个互不重复的意象方向供我选择，再给出多路线完整姓名候选。"
+  display_name: "Stephanus 名称转译（日语→多语族）"
+  short_description: "将日语姓名转译为拉丁/罗曼、希腊、日耳曼、凯尔特或世界语风格的多路线别名"
+  default_prompt: "使用 $stephanus-latinization 为这个日语姓名创作外语别名：先提供至少三个互不重复的意象方向供我选择（可同时确定目标语族），再给出多路线候选。"
 policy:
   allow_implicit_invocation: true

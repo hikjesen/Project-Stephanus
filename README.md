@@ -1,6 +1,6 @@
 # Project Stephanus
 
-面向创作者的本地跨语言人名与词典工具。当前已完成第一阶段（日语姓名 → 拉丁语及罗曼语族别名创作，正式入口见 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)），后续计划逐步拓展至希腊、日耳曼、凯尔特与世界语，并打通反向日语转译与全语种互译。
+面向创作者的本地跨语言人名与词典工具。当前已完成第一、二、三阶段：支持日语姓名 → 拉丁／罗曼、希腊、日耳曼、凯尔特与世界语多路线别名创作（入口见 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)），以及外语姓名 → 日语姓名及 Hepburn 罗马音反向转译（入口见 [stephanus-japanization skill](.agents/skills/stephanus-japanization/SKILL.md)），并已配齐 17 种主力语言的本地离线词典底座。
 
 项目约定与协作原则见 [agent.md](agent.md)，当前交接基线与后续演进规划见 [ROADMAP.md](ROADMAP.md)。
 
@@ -48,7 +48,10 @@ uv run stephanus serve
 
 ## 名称转译 Skill
 
-Skill 位于 [.agents/skills/stephanus-latinization/SKILL.md](.agents/skills/stephanus-latinization/SKILL.md)。标准流程会先解析原名读音与词义、提供至少三个互不重复的意象方向供选择，再结合本地词库生成至少四个多路线完整姓名（含默认保留并适配进目标语言的历史拼写路线），并将精简案例留存于本地 `data/examples/`（已被 Git 忽略）。
+- **日语名 → 多语族外语名（拉丁／罗曼、希腊、日耳曼、凯尔特、世界语）**：[.agents/skills/stephanus-latinization/SKILL.md](.agents/skills/stephanus-latinization/SKILL.md)
+- **外语名 → 日语名＋罗马音**：[.agents/skills/stephanus-japanization/SKILL.md](.agents/skills/stephanus-japanization/SKILL.md)
+
+两者均采用“先提供至少三个互不重复的意象方向聊倾向 → 拍板后结合本地词库产出至少四个多路线完整姓名”的两步流程，并将案例精简留存于本地 `data/examples/`（已被 Git 忽略）。
 
 ## 数据组成与按需扩建
 
@@ -58,7 +61,13 @@ Skill 位于 [.agents/skills/stephanus-latinization/SKILL.md](.agents/skills/ste
 uv run python scripts/package_runtime.py --output stephanus-runtime.zip
 ```
 
-仅在需要从上游原始资料重新建库或扩充新语种词典（如后续加入古希腊语、德语、凯尔特语、世界语等）时，在新的 `STEPHANUS_HOME` 目录执行单趟构建：
+若要向现有 `data/stephanus.sqlite` 增量追加新的 Kaikki 语种词典（默认跳过非人名纯屈折变位，自动拉取单语种包）：
+
+```powershell
+uv run stephanus append-kaikki --languages nl,da,no,br
+```
+
+仅在需要从上游原始资料从零重建整库时，在新的 `STEPHANUS_HOME` 目录执行单趟构建：
 
 ```powershell
 uv run stephanus fetch --include-pruned

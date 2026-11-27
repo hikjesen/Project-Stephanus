@@ -23,8 +23,10 @@ def ordered(items, query, amount):
     for item in items:
         priority = 0 if key(item['text']) == normalized else 1
         item['extra']['match'] = 'text_exact' if priority == 0 else 'reading_exact'
-        item['_sort'] = (priority, key(item['text']), item['source'], 0, item['id'])
-    return sorted(items, key=lambda item: item['_sort'])[:amount]
+        personal_rank = -int(item['extra'].get('popular') or item['extra'].get('population_estimate') or 0) if priority == 1 and item['source'] == PERSONAL else 0
+        item['_sort'] = (priority, key(item['text']), item['source'], 0, item['id'], personal_rank)
+    return sorted(items, key=lambda item: (item['_sort'][0], item['_sort'][5] if len(item['_sort']) > 5 else 0,
+                                           item['_sort'][1:5]))[:amount]
 
 @lru_cache(maxsize=2)
 def jinmei_indexes(group):

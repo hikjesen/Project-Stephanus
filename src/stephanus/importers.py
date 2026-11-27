@@ -7,7 +7,11 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from tempfile import TemporaryDirectory
+import shutil
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 import ijson
 
@@ -91,6 +95,12 @@ def cltk(w):
             if text:
                 w.add(f"latin-proper-names:{i}", text, "la", category="proper_name", description="PHI5 classical proper-name word list; persons and places.")
 
+def kaikki_romanizations(row):
+    readings = [sound["roman"] for sound in row.get("sounds", []) if sound.get("roman")]
+    readings.extend(form["form"] for form in row.get("forms", [])
+                    if form.get("form") and "romanization" in form.get("tags", []))
+    return list(dict.fromkeys(readings))
+
 def kaikki(w, languages):
     directory = DATA / "raw" / "kaikki"
     raw = directory / "raw-wiktextract-data.jsonl.gz"
@@ -106,9 +116,103 @@ def kaikki(w, languages):
             language = row.get("lang_code")
             if language not in languages:
                 continue
-            readings = [r["roman"] for r in row.get("sounds", []) if r.get("roman")]
+            readings = kaikki_romanizations(row)
             kind = "name" if row.get("pos") in ("name", "proper-noun") else "word"
             w.add(f"kaikki:{i}", row.get("word", ""), language, kind, readings, category=row.get("pos", ""), extra=row)
+
+
+KAIKKI_LANGUAGES = {
+    "fr": "French", "it": "Italian", "es": "Spanish", "pt": "Portuguese", "en": "English",
+    "grc": "Ancient Greek", "el": "Greek", "de": "German", "non": "Old Norse", "sv": "Swedish",
+    "is": "Icelandic", "ga": "Irish", "cy": "Welsh", "gd": "Scottish Gaelic", "eo": "Esperanto",
+    "nl": "Dutch", "da": "Danish", "no": "Norwegian", "br": "Breton", "ang": "Old English",
+    "ro": "Romanian", "ca": "Catalan", "gl": "Galician", "ru": "Russian",
+}
+
+def append_kaikki(languages, input=None, keep_forms=False, force=False, database=DATABASE):
+    """Append selected Kaikki language files directly to an installed compact database."""
+    from collections import Counter
+    from .compact import Builder
+
+    selected = [code.strip().lower() for code in languages.split(",") if code.strip()]
+    if not selected:
+        raise ValueError("Select at least one Kaikki language")
+    unknown = [code for code in selected if code not in KAIKKI_LANGUAGES]
+    if unknown:
+        raise ValueError("Unknown Kaikki language code: " + ", ".join(unknown))
+    if not database.is_file():
+        raise FileNotFoundError(f"Compact database not found: {database}")
+
+    results = []
+    c = sqlite3.connect(database)
+    try:
+        builder = Builder(c, read_manifest(), incremental=True)
+        next_legacy = c.execute("""SELECT coalesce(max(cast(e.legacy_key AS INTEGER)),0)+1
+            FROM entries e JOIN sources s ON s.id=e.source WHERE s.name='kaikki'""").fetchone()[0]
+        changed = False
+        for language in dict.fromkeys(selected):
+            existing = c.execute("""SELECT 1 FROM entries e JOIN sources s ON s.id=e.source
+                JOIN languages l ON l.id=e.language WHERE s.name='kaikki' AND l.code=? LIMIT 1""", (language,)).fetchone()
+            if existing and not force:
+                results.append({"language": language, "status": "skipped", "entries": 0})
+                continue
+            if input:
+                path = Path(input)
+                if not path.is_file():
+                    raise FileNotFoundError(path)
+                temporary = None
+            else:
+                temporary = TemporaryDirectory()
+                name = KAIKKI_LANGUAGES[language]
+                filename = f"kaikki.org-dictionary-{name.replace(' ', '')}.jsonl.gz"
+                url = f"https://kaikki.org/dictionary/{quote(name, safe='')}/{filename}"
+                path = Path(temporary.name) / filename
+                print(f"[kaikki] downloading {language} ({name})...", file=sys.stderr, flush=True)
+                try:
+                    req = Request(url, headers={"User-Agent": "Project-Stephanus/0.1"})
+                    with urlopen(req, timeout=180) as response, path.open("wb") as output:
+                        shutil.copyfileobj(response, output, length=1024 * 1024)
+                except Exception:
+                    temporary.cleanup()
+                    raise
+            opener = gzip.open if path.suffix.lower() == ".gz" else open
+            imported = 0
+            try:
+                with opener(path, "rt", encoding="utf-8") as stream:
+                    for line in stream:
+                        if not line.strip():
+                            continue
+                        row = json.loads(line)
+                        if row.get("lang_code") != language:
+                            continue
+                        pos = row.get("pos", "")
+                        senses = row.get("senses", [])
+                        pure_form = bool(senses) and all(sense.get("form_of") or sense.get("alt_of") for sense in senses)
+                        if pure_form and not keep_forms and pos not in ("name", "proper-noun"):
+                            continue
+                        text = row.get("word", "")
+                        if not text:
+                            continue
+                        builder.add(f"kaikki:{next_legacy}", text, language,
+                                    "name" if pos in ("name", "proper-noun") else "word",
+                                    kaikki_romanizations(row), category=pos, extra=row)
+                        next_legacy += 1
+                        imported += 1
+            finally:
+                if temporary:
+                    temporary.cleanup()
+            builder.checkpoint()
+            changed = True
+            print(f"[kaikki] imported {language}: {imported} entries", file=sys.stderr, flush=True)
+            results.append({"language": language, "status": "imported", "entries": imported})
+        if changed:
+            builder.finish()
+        else:
+            c.commit()
+        c.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        c.close()
+    return {"imports": results}
 
 IMPORTERS = {"jmnedict": jmnedict, "jmdict": jmdict, "kanjidic2": kanjidic, "medieval-names": medieval,
              "onomaverse": onomaverse, "latin-proper-names": cltk, "kaikki": kaikki, "verba": Builder.verba}

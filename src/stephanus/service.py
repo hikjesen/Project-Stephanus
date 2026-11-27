@@ -19,9 +19,13 @@ def page(items, limit, offset):
             "next_offset": offset + limit if more else None}
 
 def sort_key(item):
-    priority, text, source, variant, identifier = item["_sort"]
+    priority, text, source, variant, identifier = item["_sort"][:5]
     native_exact = priority == 0 and source in (PERSONAL, JINMEI)
-    return priority, text, not native_exact, source, variant, identifier
+    personal_reading = priority == 1 and source == PERSONAL
+    extra = item.get("extra", {})
+    population = extra.get("popular") or extra.get("population_estimate") or 0
+    return (priority, 0 if personal_reading else 1, -int(population) if personal_reading else 0,
+            text, not native_exact, source, variant, identifier)
 
 class Service:
     def source_unavailable(self, source, limit, offset):

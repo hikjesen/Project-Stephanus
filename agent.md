@@ -4,11 +4,11 @@
 
 本项目是提供给创作者的跨语言人名转换工具，遵循 MVP 准则。允许提供多种可能的参考结果，不要求研究级准确性，不要求转换前后意义不变，不设置统一的量化评分指标，也不需要过于完整严密的防御性解释。
 
-整体规划分四步推进（当前交接基线、词库缺口与各阶段具体落地方案见 [ROADMAP.md](ROADMAP.md)）：
-1. **第一阶段（当前已完成初版）**：日语名字 → 拉丁语及罗曼语族（法、意、西、葡等）名字转译（入口见 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)）。
-2. **第二阶段**：目标范围拓展至希腊语族、日耳曼语族、凯尔特语族及世界语等。
-3. **第三阶段**：支持将上述外语名字反向转译为日语名字及日语罗马音。
-4. **第四阶段**：实现词库内所有语言名字的全面互译。
+整体规划分四步推进（当前交接基线、词库覆盖与各阶段具体落地方案见 [ROADMAP.md](ROADMAP.md)）：
+1. **第一阶段（已完成）**：日语名字 → 拉丁语及罗曼语族（法、意、西、葡等）名字转译（入口见 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)）。
+2. **第二阶段（已完成）**：目标范围已拓展至希腊语族（古／现）、日耳曼语族（德／古诺尔斯／瑞／冰）、凯尔特语族（爱尔兰／威尔士／苏格兰盖尔）及世界语，已并入 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)（`v1.2.0`）。
+3. **第三阶段（已完成）**：支持将外语名字反向转译为日语名字及 Hepburn 罗马音（入口见 [stephanus-japanization skill](.agents/skills/stephanus-japanization/SKILL.md)）。
+4. **第四阶段（下一阶段）**：实现词库内所有语言名字的全面互译。
 
 ## 必须遵守的项目原则
 
@@ -25,5 +25,5 @@
 ## 多代理分工与单向调用纪律
 
 - **统筹与终审**：由 **Antigravity（反重力）** 担任唯一统筹者，负责架构把关、任务拆解、结果复核与代码审阅。
-- **代码子代理**：执行代码编写、重构或排查任务时，优先由 Antigravity 通过 CLI 调用 **Codex CLI** 的 **`ccs-aihub/gpt-6.2-sol`** 模型（备用渠道 `ccs-fluxion-ai/gpt-6.2-sol`；注意本机裸 `gpt-6.2-sol` 在官方 ChatGPT 通道下不可用，且默认配置指向 `gpt-6.1-sol`，必须显式指定渠道模型名）作为执行子代理，思考强度不低于 `high`（命令示例：`codex exec --ephemeral -m ccs-aihub/gpt-6.2-sol -c model_reasoning_effort="high" ...`）。
+- **代码子代理**：执行代码编写、重构或排查任务时，优先由 Antigravity 通过 CLI 调用 **Codex CLI** 的 **`gpt-6.2-astra`** 模型，思考强度设为 `high` 或 `xhigh`（命令示例：`codex exec --ephemeral -s workspace-write -m gpt-6.2-astra -c model_reasoning_effort="high" ...`）；当 Codex 官方通道额度告急或不可用时，自动回退至 **`ccs-aihub/gpt-6.2-astra`**（次备 `ccs-fluxion-ai/gpt-6.2-astra`）。
 - **严禁反向调用**：**只允许 Antigravity 单向调用 Codex，绝对禁止 Codex 反向调用 Antigravity**（禁止在 Codex 会话、配置、脚本或子任务中以任何形式回调或套娃调用 Antigravity）。

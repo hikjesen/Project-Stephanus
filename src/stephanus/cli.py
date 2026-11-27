@@ -21,6 +21,11 @@ def main():
     importer = commands.add_parser("import", help="Build a compact index if none is installed")
     importer.add_argument("--source")
     importer.add_argument("--languages", default="ja,la", help="Comma-separated Kaikki language codes (default: ja,la)")
+    append = commands.add_parser("append-kaikki", help="Append selected Kaikki language files to the installed database")
+    append.add_argument("--languages", required=True, help="Comma-separated Kaikki language codes")
+    append.add_argument("--input", help="Local .jsonl or .jsonl.gz file; otherwise download each official language file")
+    append.add_argument("--keep-forms", action="store_true", help="Keep pure-form inflections")
+    append.add_argument("--force", action="store_true", help="Append even if the language already has Kaikki entries")
     sources = commands.add_parser("sources")
     sources.add_argument("--include-resources", action="store_true")
     commands.add_parser("serve", help="Run the local stdio MCP server")
@@ -56,6 +61,10 @@ def main():
     if command == "import":
         from .importers import import_data
         emit(import_data(**args))
+        return
+    if command == "append-kaikki":
+        from .importers import append_kaikki
+        emit(append_kaikki(**args))
         return
     if command == "serve":
         from .server import run
