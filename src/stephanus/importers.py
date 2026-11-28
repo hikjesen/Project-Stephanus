@@ -127,19 +127,25 @@ KAIKKI_LANGUAGES = {
     "is": "Icelandic", "ga": "Irish", "cy": "Welsh", "gd": "Scottish Gaelic", "eo": "Esperanto",
     "nl": "Dutch", "da": "Danish", "no": "Norwegian", "br": "Breton", "ang": "Old English",
     "ro": "Romanian", "ca": "Catalan", "gl": "Galician", "ru": "Russian",
+    "pl": "Polish", "cs": "Czech", "uk": "Ukrainian", "fi": "Finnish", "hu": "Hungarian",
+    "tr": "Turkish", "ar": "Arabic", "he": "Hebrew", "fa": "Persian", "zh": "Chinese",
+    "ko": "Korean", "sa": "Sanskrit", "hi": "Hindi", "vi": "Vietnamese", "id": "Indonesian",
 }
 
 def append_kaikki(languages, input=None, keep_forms=False, force=False, database=DATABASE):
     """Append selected Kaikki language files directly to an installed compact database."""
     from collections import Counter
-    from .compact import Builder
 
-    selected = [code.strip().lower() for code in languages.split(",") if code.strip()]
+    selected = {}
+    for item in filter(None, map(str.strip, languages.split(","))):
+        code, sep, name = item.partition(":")
+        code = code.strip().lower()
+        name = name.strip() if sep else KAIKKI_LANGUAGES.get(code)
+        if not code or not name:
+            raise ValueError(f"Expected a known Kaikki code or code:LanguageName, got {item!r}")
+        selected[code] = name
     if not selected:
         raise ValueError("Select at least one Kaikki language")
-    unknown = [code for code in selected if code not in KAIKKI_LANGUAGES]
-    if unknown:
-        raise ValueError("Unknown Kaikki language code: " + ", ".join(unknown))
     if not database.is_file():
         raise FileNotFoundError(f"Compact database not found: {database}")
 
@@ -150,7 +156,7 @@ def append_kaikki(languages, input=None, keep_forms=False, force=False, database
         next_legacy = c.execute("""SELECT coalesce(max(cast(e.legacy_key AS INTEGER)),0)+1
             FROM entries e JOIN sources s ON s.id=e.source WHERE s.name='kaikki'""").fetchone()[0]
         changed = False
-        for language in dict.fromkeys(selected):
+        for language, name in selected.items():
             existing = c.execute("""SELECT 1 FROM entries e JOIN sources s ON s.id=e.source
                 JOIN languages l ON l.id=e.language WHERE s.name='kaikki' AND l.code=? LIMIT 1""", (language,)).fetchone()
             if existing and not force:
@@ -163,10 +169,9 @@ def append_kaikki(languages, input=None, keep_forms=False, force=False, database
                 temporary = None
             else:
                 temporary = TemporaryDirectory()
-                name = KAIKKI_LANGUAGES[language]
                 filename = f"kaikki.org-dictionary-{name.replace(' ', '')}.jsonl.gz"
                 url = f"https://kaikki.org/dictionary/{quote(name, safe='')}/{filename}"
-                path = Path(temporary.name) / filename
+                path = Path(temporary.name) / "dictionary.jsonl.gz"
                 print(f"[kaikki] downloading {language} ({name})...", file=sys.stderr, flush=True)
                 try:
                     req = Request(url, headers={"User-Agent": "Project-Stephanus/0.1"})

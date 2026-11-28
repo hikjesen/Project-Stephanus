@@ -40,8 +40,11 @@ def key(text):
         if unicodedata.category(c) != "Mn" or ord(c) in (0x3099, 0x309A)
     ))
 
-def connect():
-    c = sqlite3.connect(DATABASE.as_uri() + "?mode=ro", uri=True)
+LEXICON_LANGUAGES_SQL = """SELECT DISTINCT l.code FROM entries e JOIN languages l ON l.id=e.language
+    WHERE e.kind IN (2, 3) ORDER BY l.code"""
+
+def connect(path=None):
+    c = sqlite3.connect((path or DATABASE).as_uri() + "?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     c.create_function("stephanus_description", 1, description_text, deterministic=True)
     register_blocks(c)
@@ -186,9 +189,11 @@ def unpack(c, row, readings=None, detail=False):
 SOURCE_RANK = {"jmdict": 0, "verba": 0, "medieval-names": 0, "kanjidic2": 1, "kaikki": 2}
 PAREN_RE = re.compile(r"\s*\([^)]*\)")
 
+GLOSS_PREFIX_RE = re.compile(r"^(?:the|an?|to)\s+")
+
 def _meaning_rank(row, normalized_query, word_pattern):
     description = row["description"] or ""
-    glosses = [key(PAREN_RE.sub("", part)) for part in description.split(";") if part.strip()]
+    glosses = [GLOSS_PREFIX_RE.sub("", key(PAREN_RE.sub("", part))) for part in description.split(";") if part.strip()]
     glosses = [g for g in glosses if g]
     source = row["source_name"]
     matched_len = len(description)

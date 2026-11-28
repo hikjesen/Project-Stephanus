@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import json
 import re
-from .database import decode, encode, key, register_blocks, split_id
+from .database import LEXICON_LANGUAGES_SQL, decode, encode, key, register_blocks, split_id
 
 SCHEMA = """
 PRAGMA page_size=4096;
@@ -301,6 +301,8 @@ class Builder:
 
     def finish(self):
         self.flush_records()
+        languages = ",".join(row[0] for row in self.c.execute(LEXICON_LANGUAGES_SQL))
+        self.c.execute("INSERT OR REPLACE INTO meta VALUES ('lexicon_languages', ?)", (languages,))
         now = datetime.now(timezone.utc).isoformat()
         if self.incremental:
             self.c.executemany("""INSERT INTO imports VALUES (?,?,?)

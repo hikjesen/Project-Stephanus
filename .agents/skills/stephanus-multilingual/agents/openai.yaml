@@ -1,0 +1,6 @@
+interface:
+  display_name: "Stephanus 全语种保意象互译（回退）"
+  short_description: "在已装本地离线词典的语种间执行保意象跨语种姓名互译（前两个 Skill 不适用或不理想时的回退入口）"
+  default_prompt: "使用 $stephanus-multilingual 在本地已装词典语种间互译这个姓名：先核验 lexicon_languages 并解构源名、给出至少三个互不重复的意象方向供选择，拍板后展开意象簇给出多路线完整姓名。"
+policy:
+  allow_implicit_invocation: true

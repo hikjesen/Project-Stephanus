@@ -8,7 +8,7 @@
 1. **第一阶段（已完成）**：日语名字 → 拉丁语及罗曼语族（法、意、西、葡等）名字转译（入口见 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)）。
 2. **第二阶段（已完成）**：目标范围已拓展至希腊语族（古／现）、日耳曼语族（德／古诺尔斯／瑞／冰）、凯尔特语族（爱尔兰／威尔士／苏格兰盖尔）及世界语，已并入 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)（`v1.2.0`）。
 3. **第三阶段（已完成）**：支持将外语名字反向转译为日语名字及 Hepburn 罗马音（入口见 [stephanus-japanization skill](.agents/skills/stephanus-japanization/SKILL.md)）。
-4. **第四阶段（下一阶段）**：实现词库内所有语言名字的全面互译。
+4. **第四阶段（已完成）**：以双层回退入口实现本地已装词典语种间的全面保意象互译（回退入口见 [stephanus-multilingual skill](.agents/skills/stephanus-multilingual/SKILL.md)，前两个 Skill 始终优先）。
 
 ## 必须遵守的项目原则
 

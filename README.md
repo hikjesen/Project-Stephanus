@@ -1,6 +1,6 @@
 # Project Stephanus
 
-面向创作者的本地跨语言人名与词典工具。当前已完成第一、二、三阶段：支持日语姓名 → 拉丁／罗曼、希腊、日耳曼、凯尔特与世界语多路线别名创作（入口见 [stephanus-latinization skill](.agents/skills/stephanus-latinization/SKILL.md)），以及外语姓名 → 日语姓名及 Hepburn 罗马音反向转译（入口见 [stephanus-japanization skill](.agents/skills/stephanus-japanization/SKILL.md)），并已配齐 17 种主力语言的本地离线词典底座。
+面向创作者的本地跨语言人名与词典工具。当前已完成全部四个阶段，配齐 17 种主力语言的本地离线词典底座，并提供双层路由的三套创作 Skill：优先使用 [stephanus-latinization](.agents/skills/stephanus-latinization/SKILL.md)（日语 → 拉丁／罗曼、希腊、日耳曼、凯尔特、世界语）与 [stephanus-japanization](.agents/skills/stephanus-japanization/SKILL.md)（外语 → 日语及 Hepburn 罗马音），其余语种对或疑难场景回退至 [stephanus-multilingual](.agents/skills/stephanus-multilingual/SKILL.md)（严格锁定本地已装离线词典语种）。
 
 项目约定与协作原则见 [agent.md](agent.md)，当前交接基线与后续演进规划见 [ROADMAP.md](ROADMAP.md)。
 
@@ -26,7 +26,7 @@ uv run stephanus analyze 'amavit'
 
 在新机器上部署时，无需从头下载原始大词典：
 1. 克隆本仓库源码；
-2. 从 [compact-v1 Release](https://github.com/hikjesen/Project-Stephanus/releases/tag/compact-v1) 下载 `stephanus-compact-v1-runtime.zip` 解压到项目根目录（保留 `data/` 与 `vendor/` 结构，或解压到独立目录并设置 `STEPHANUS_HOME`）；
+2. 从 [compact-v2 Release](https://github.com/hikjesen/Project-Stephanus/releases/tag/compact-v2) 下载 `stephanus-compact-v2-runtime.zip` 解压到项目根目录（保留 `data/` 与 `vendor/` 结构，或解压到独立目录并设置 `STEPHANUS_HOME`）；
 3. 执行 `uv sync` 即可使用 CLI 或启动 MCP。
 
 ## MCP 服务
@@ -46,12 +46,13 @@ uv run stephanus serve
 
 通用客户端配置模板见 [mcp-config.json](mcp-config.json)（将 `REPLACE_WITH_ABSOLUTE_PROJECT_PATH` 替换为项目绝对路径即可；Antigravity 全局配置位于 `~/.gemini/config/mcp_config.json`）。
 
-## 名称转译 Skill
+## 名称转译 Skill（双层路由）
 
-- **日语名 → 多语族外语名（拉丁／罗曼、希腊、日耳曼、凯尔特、世界语）**：[.agents/skills/stephanus-latinization/SKILL.md](.agents/skills/stephanus-latinization/SKILL.md)
-- **外语名 → 日语名＋罗马音**：[.agents/skills/stephanus-japanization/SKILL.md](.agents/skills/stephanus-japanization/SKILL.md)
+- **优先｜日语名 → 多语族外语名（拉丁／罗曼、希腊、日耳曼、凯尔特、世界语）**：[.agents/skills/stephanus-latinization/SKILL.md](.agents/skills/stephanus-latinization/SKILL.md)
+- **优先｜外语名 → 日语名＋罗马音**：[.agents/skills/stephanus-japanization/SKILL.md](.agents/skills/stephanus-japanization/SKILL.md)
+- **回退｜全语种保意象互译（非日语 ↔ 非日语、日语 → 英语等其余已装词典语种，或前两入口不奏效时）**：[.agents/skills/stephanus-multilingual/SKILL.md](.agents/skills/stephanus-multilingual/SKILL.md)
 
-两者均采用“先提供至少三个互不重复的意象方向聊倾向 → 拍板后结合本地词库产出至少四个多路线完整姓名”的两步流程，并将案例精简留存于本地 `data/examples/`（已被 Git 忽略）。
+三者均采用“先提供至少三个互不重复的意象方向聊倾向 → 拍板后结合本地词库产出至少四个多路线完整姓名”的两步流程，并将案例精简留存于本地 `data/examples/`（已被 Git 忽略）。
 
 ## 数据组成与按需扩建
 
@@ -65,6 +66,8 @@ uv run python scripts/package_runtime.py --output stephanus-runtime.zip
 
 ```powershell
 uv run stephanus append-kaikki --languages nl,da,no,br
+# 名单外冷门语种可直接指定 Kaikki 官方英文语言名
+uv run stephanus append-kaikki --languages sa:Sanskrit
 ```
 
 仅在需要从上游原始资料从零重建整库时，在新的 `STEPHANUS_HOME` 目录执行单趟构建：

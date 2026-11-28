@@ -1,14 +1,19 @@
 ﻿"""Focused smoke coverage for key normalization, ranking and Kaikki append."""
+import asyncio
+from contextlib import closing
+import gzip
+import io
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from stephanus.compact import Builder, decode
 from stephanus.database import key, search
 from stephanus.importers import append_kaikki
-from stephanus.paths import DATABASE
+from stephanus.paths import DATABASE, VENDOR
 from stephanus.service import Service
 
 
@@ -37,6 +42,61 @@ class SmokeTests(unittest.TestCase):
         esperanto = search("light", ["word"], language="eo", mode="meaning", amount=5)
         if esperanto:
             self.assertIn("lumo", [item["text"] for item in esperanto[:3]])
+
+    @unittest.skipUnless(DATABASE.is_file(), "local compact database is unavailable")
+    def test_moon_gloss_ranking(self):
+        for language, word in (("fr", "lune"), ("it", "luna"), ("el", "φεγγάρι")):
+            with self.subTest(language=language):
+                hits = search("moon", ["word"], language=language, mode="meaning", amount=3)
+                self.assertIn(word, [hit["text"] for hit in hits])
+
+    @unittest.skipUnless(DATABASE.is_file(), "local compact database is unavailable")
+    def test_lexicon_languages(self):
+        sources = Service().list_sources()
+        languages = sources["lexicon_languages"]
+        self.assertEqual(languages, sorted(set(languages)))
+        self.assertTrue(set("la fr it es pt en grc el de non sv is ga cy gd eo ja".split()) <= set(languages))
+        self.assertIn("af", sources["indexed_languages"])
+        self.assertNotIn("af", languages)
+
+    @unittest.skipUnless(DATABASE.is_file(), "local compact database is unavailable")
+    def test_related_and_entry(self):
+        service = Service()
+        related = service.find_related_names("onomaverse:john-fn", limit=1)["items"]
+        self.assertTrue(related[0]["extra"]["relation"])
+        entry = service.get_entry("kanjidic2:月")
+        senses = entry["extra"]["knowledge"]["senses"]
+        self.assertIn("moon", [g for sense in senses for g in sense["glosses"]])
+
+    @unittest.skipUnless((VENDOR / "verba/verba.py").is_file(), "local verba is unavailable")
+    def test_analyze_latin(self):
+        analyses = Service().analyze_latin("amavit")["extra"]["analyses"]
+        self.assertTrue(any(a["head"] and a["morphs"] for a in analyses))
+
+    def test_mcp_tools(self):
+        from stephanus.server import mcp
+        names = [tool.name for tool in asyncio.run(mcp.list_tools())]
+        self.assertCountEqual(names, ["stephanus_" + name for name in (
+            "list_sources", "search_names", "lookup_words", "find_related_names", "get_entry",
+            "transliterate_name", "analyze_latin")])
+
+    def test_custom_kaikki_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.sqlite"
+            with closing(sqlite3.connect(path)) as c:
+                builder = Builder(c, [])
+                builder.add("onomaverse:test", "Test", "af", "name")
+                builder.finish()
+                self.assertEqual(c.execute("SELECT value FROM meta WHERE key='lexicon_languages'").fetchone(), ("",))
+            row = {"lang_code": "yi", "word": "לבנה", "pos": "noun", "senses": [{"glosses": ["moon"]}]}
+            stream = io.BytesIO(gzip.compress((json.dumps(row) + "\n").encode()))
+            with patch("stephanus.importers.urlopen", return_value=stream) as download:
+                result = append_kaikki("yi:Yiddish", database=path)
+            self.assertEqual(download.call_args.args[0].full_url,
+                             "https://kaikki.org/dictionary/Yiddish/kaikki.org-dictionary-Yiddish.jsonl.gz")
+            self.assertEqual(result["imports"], [{"language": "yi", "status": "imported", "entries": 1}])
+            with closing(sqlite3.connect(path)) as c:
+                self.assertEqual(c.execute("SELECT value FROM meta WHERE key='lexicon_languages'").fetchone(), ("yi",))
 
     def test_japanese_reading_prefers_real_names(self):
         result = Service().search_names("ありさ", language="ja", mode="reading", limit=10)

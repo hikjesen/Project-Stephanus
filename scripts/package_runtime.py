@@ -32,14 +32,15 @@ def package(output):
         else:
             paths.add(path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    instructions = """Project Stephanus compact-v1 runtime data
+    instructions = """Project Stephanus compact-v2 runtime data
 
-This archive contains data/stephanus.sqlite, the native Japanese name backend,
+This archive contains data/stephanus.sqlite with offline dictionaries for 17 core languages,
+the native Japanese name backend,
 jinmei JSON, the minimal verba/Whitaker and romkan files, source notices,
 references and resources.json.
 
-Get the matching compact-v1 source code from:
-https://github.com/hikjesen/Project-Stephanus/releases/tag/compact-v1
+Get the matching compact-v2 source code from:
+https://github.com/hikjesen/Project-Stephanus/releases/tag/compact-v2
 
 Extract this archive into the source repository root, retaining data/ and vendor/.
 Install Python 3.12+ and uv, then run:

@@ -1,5 +1,6 @@
 """Shared compact, read-only queries for CLI and MCP."""
 from contextlib import closing
+from functools import lru_cache
 import re
 import sqlite3
 from . import database as db
@@ -27,6 +28,18 @@ def sort_key(item):
     return (priority, 0 if personal_reading else 1, -int(population) if personal_reading else 0,
             text, not native_exact, source, variant, identifier)
 
+@lru_cache(maxsize=2)
+def _source_index(path, modified_ns):
+    with closing(db.connect(path)) as c:
+        languages = [r[0] for r in c.execute("SELECT code FROM languages ORDER BY code")]
+        row = c.execute("SELECT value FROM meta WHERE key='lexicon_languages'").fetchone()
+        if row is None:
+            lexicons = [r[0] for r in c.execute(db.LEXICON_LANGUAGES_SQL)]
+        else:
+            lexicons = row[0].split(",") if row[0] else []
+        imports = c.execute("SELECT i.*,s.version FROM imports i JOIN sources s ON s.name=i.source").fetchall()
+    return languages, lexicons, imports
+
 class Service:
     def source_unavailable(self, source, limit, offset):
         if not source:
@@ -38,27 +51,26 @@ class Service:
         return {**page([], limit, offset), "status": "unavailable", "description": f"Source '{source}' is not indexed. See list_sources."}
 
     def list_sources(self, include_resources=False):
-        backends, languages = [], []
-        if DATABASE.exists():
-            with closing(db.connect()) as c:
-                languages = [r[0] for r in c.execute("SELECT code FROM languages ORDER BY code")]
-                for row in c.execute("SELECT i.*,s.version FROM imports i JOIN sources s ON s.name=i.source"):
-                    name = row["source"]
-                    capabilities = ["lexicon_lookup"] if name in ("jmdict", "kanjidic2", "verba") else ["name_lookup"]
-                    if name == "kaikki":
-                        capabilities.append("lexicon_lookup")
-                    if name in ("onomaverse", "medieval-names"):
-                        capabilities.append("name_relations")
-                    if name == "verba":
-                        capabilities.append("morphology")
-                    backends.append({"status": "indexed", "capabilities": capabilities, **dict(row)})
+        backends = []
+        languages, lexicons, imports = _source_index(DATABASE, DATABASE.stat().st_mtime_ns) if DATABASE.exists() else ([], [], [])
+        for row in imports:
+            name = row["source"]
+            capabilities = ["lexicon_lookup"] if name in ("jmdict", "kanjidic2", "verba") else ["name_lookup"]
+            if name == "kaikki":
+                capabilities.append("lexicon_lookup")
+            if name in ("onomaverse", "medieval-names"):
+                capabilities.append("name_relations")
+            if name == "verba":
+                capabilities.append("morphology")
+            backends.append({"status": "indexed", "capabilities": capabilities, **dict(row)})
         for name, path, capabilities in [
             (JINMEI, VENDOR / JINMEI / "jinmei/mei.json", ["name_lookup"]),
             (PERSONAL, DATA / "raw" / PERSONAL / "japanese_names.sqlite", ["name_lookup"]),
             ("python-romkan", VENDOR / "python-romkan/src/romkan", ["transliteration"]),
         ]:
             backends.append({"source": name, "status": "native" if path.exists() else "unavailable", "languages": ["ja"], "capabilities": capabilities})
-        result = {"backends": backends, "indexed_languages": languages, "format": "compact-v1"}
+        result = {"backends": backends, "indexed_languages": list(languages),
+                  "lexicon_languages": list(lexicons), "format": "compact-v1"}
         if include_resources:
             result["resources"] = read_manifest()
         return result
